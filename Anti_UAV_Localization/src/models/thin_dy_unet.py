@@ -130,11 +130,17 @@ class ThinDyUNet(nn.Module):
     - Decoder: 4단계 upsampling, 각 단계 ConvBlock (64ch 고정)
     - Skip connections
     - 최종: 1x1 Conv → binary mask
+    - (옵션) deep_supervision=True: dec4·dec3·dec2 출력에 1x1 보조 head를 달고,
+      학습 모드에서만 (main, [aux4, aux3, aux2])를 반환한다 (DAS-Net 방식).
+      eval 모드 출력·연산은 deep_supervision=False와 동일하다.
+      기본값 False에서는 모듈 구성·state_dict 키가 기존과 완전히 같다.
     """
 
-    def __init__(self, in_channels: int = 3, n_classes: int = 1, base_ch: int = 64, n_kernels: int = 3):
+    def __init__(self, in_channels: int = 3, n_classes: int = 1, base_ch: int = 64, n_kernels: int = 3,
+                 deep_supervision: bool = False):
         super().__init__()
         ch = base_ch
+        self.deep_supervision = deep_supervision
 
         # Encoder (Dynamic Convolution)
         self.enc1 = DynamicConvBlock(in_channels, ch, n_kernels=n_kernels)
@@ -163,7 +169,11 @@ class ThinDyUNet(nn.Module):
         # 최종 출력
         self.out_conv = nn.Conv2d(ch, n_classes, kernel_size=1)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # Deep supervision 보조 head (dec4: H/8, dec3: H/4, dec2: H/2). 추론에는 쓰지 않는다.
+        if deep_supervision:
+            self.aux_heads = nn.ModuleList([nn.Conv2d(ch, n_classes, kernel_size=1) for _ in range(3)])
+
+    def forward(self, x: torch.Tensor):
         # Encoder path
         e1 = self.enc1(x)          # (B, 64, H, W)
         e2 = self.enc2(self.pool(e1))  # (B, 64, H/2, W/2)
@@ -190,4 +200,13 @@ class ThinDyUNet(nn.Module):
         d1 = torch.cat([d1, e1], dim=1)
         d1 = self.dec1(d1)
 
-        return self.out_conv(d1)  # (B, 1, H, W) — logit, sigmoid은 loss에서 처리
+        out = self.out_conv(d1)  # (B, 1, H, W) — logit, sigmoid은 loss에서 처리
+
+        if self.deep_supervision and self.training:
+            size = x.shape[-2:]
+            aux = [
+                F.interpolate(head(feat), size=size, mode="bilinear", align_corners=False)
+                for head, feat in zip(self.aux_heads, (d4, d3, d2))
+            ]
+            return out, aux
+        return out

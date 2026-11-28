@@ -1,0 +1,55 @@
+# Deep supervision 파인튜닝 (V2 → +DS). 대조군: train_config_dut_ctrl.yaml (차이는 model.deep_supervision 하나)
+#
+# 학습 조건은 V2 파인튜닝 로그(checkpoints/full/train_log.csv, 2026-08-30, A5000)와 맞췄다:
+#   lr 1e-5, ReduceLROnPlateau(factor 0.5, patience 2, cooldown 1), early stop 5,
+#   batch 8 x accum 3 = 24, BCEDice 0.5:0.5, AMP. (V2는 14 epoch에서 조기 종료, best = epoch 9)
+# 데이터: --train-split train_dut --val-split val_dut → sources 미정의 split의 폴백
+#   (data/raw/{images,masks}/train_dut, val_dut — 선행 논문의 학습 5,200 / 검증 2,600)
+#
+# 실행 (Anti_UAV_Localization 폴더):
+#   python src/train_full.py --config configs/train_config_dut_ds.yaml \
+#       --finetune checkpoints/frozen/v2_best_dut_v3.pth --train-split train_dut --val-split val_dut
+
+data:
+  images_root: "data/raw/images"
+  masks_root: "data/raw/masks"
+  img_size: [512, 512]
+  num_workers: 4
+
+  sources:
+    test_dut:                     # DUT-Anti-UAV Tracking test (20 시퀀스, 24,804장)
+      - name: dut_test
+        images_dir: "data/raw/images/test_dut"
+        masks_dir: "data/raw/masks/test_dut"
+        stride: 1
+
+model:
+  name: "ThinDyUNet"
+  in_channels: 3
+  n_classes: 1
+  base_ch: 64
+  n_kernels: 3
+  deep_supervision: true          # dec4·dec3·dec2 보조 head (추론 시 미사용)
+
+training:
+  seed: 42
+  batch_size: 8
+  accumulation_steps: 3
+  max_epochs: 20
+  learning_rate: 0.00001
+  weight_decay: 0.0001
+  early_stopping_patience: 5
+  scheduler:
+    factor: 0.5
+    patience: 2
+    cooldown: 1
+    min_lr: 0.0000001
+  loss:
+    name: "bce_dice"
+    bce_weight: 0.5
+    dice_weight: 0.5
+  aux_loss_weight: 0.4            # DAS-Net 값 (L = L_main + 0.4 * Σ L_aux)
+  amp_enabled: True
+  save_dir: "checkpoints/a5000_20261128_ds"   # 동결 체크포인트·다른 실행과 분리
+  log_interval: 500
+  ckpt_every_epochs: 5

@@ -27,5 +27,6 @@ def build_model(model_cfg: dict) -> nn.Module:
     }
     if key == "thindyunet":
         kwargs["n_kernels"] = model_cfg.get("n_kernels", 3)
+        kwargs["deep_supervision"] = bool(model_cfg.get("deep_supervision", False))
 
     return MODELS[key](**kwargs)

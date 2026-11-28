@@ -43,9 +43,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dataset.builder import build_split_dataset
 from engine import train_one_epoch, validate
 from models import build_model
-from utils.checkpoint import load_weights, resume_training, save_checkpoint
+from utils.checkpoint import AUX_PREFIX, load_weights, resume_training, save_checkpoint
 from utils.config import load_config
-from utils.losses import build_loss
+from utils.losses import DeepSupervisionLoss, build_loss
 
 
 CSV_HEADER = [
@@ -78,6 +78,17 @@ def main():
     args = parse_args()
     cfg = load_config(args.config)
     project_root = Path(__file__).resolve().parent.parent
+
+    # (옵션) training.seed — config에 없으면 기존처럼 시드를 고정하지 않는다
+    seed = cfg.get("training", {}).get("seed")
+    if seed is not None:
+        import random
+        import numpy as np
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+        print(f"Seed: {seed}")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
@@ -116,7 +127,13 @@ def main():
 
     # Loss
     criterion = build_loss(train_cfg.get("loss", {"name": "bce_dice"}))
-    print(f"Loss: {type(criterion).__name__}")
+    use_ds = bool(getattr(model, "deep_supervision", False))
+    if use_ds:
+        aux_w = float(train_cfg.get("aux_loss_weight", 0.4))
+        criterion = DeepSupervisionLoss(criterion, aux_weight=aux_w)
+        print(f"Loss: {type(criterion.base).__name__} + deep supervision (aux x3, weight {aux_w})")
+    else:
+        print(f"Loss: {type(criterion).__name__}")
 
     # Optimizer (AdamW per paper)
     weight_decay = train_cfg.get("weight_decay", 1e-4)
@@ -146,13 +163,23 @@ def main():
     save_dir = project_root / train_cfg["save_dir"]
     save_dir.mkdir(parents=True, exist_ok=True)
 
+    # 재현성: 이 실행의 config와 인자를 save_dir에 남긴다 (학습 결과에는 영향 없음)
+    import json
+    import shutil
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    shutil.copy(args.config, save_dir / f"config_used_{stamp}.yaml")
+    with open(save_dir / f"run_args_{stamp}.json", "w") as f:
+        json.dump(vars(args), f, indent=2, ensure_ascii=False)
+
     start_epoch = 0
     best_val_loss = float("inf")
     patience_counter = 0
 
     if args.finetune:
         # 가중치만 이어받고 optimizer/scheduler는 새 LR로 시작
-        load_weights(model, Path(args.finetune), device)
+        # DS 모델에 DS 없는 가중치(V2 등)를 넣을 때만 보조 head 키 누락을 허용한다
+        allow = (AUX_PREFIX,) if use_ds else ()
+        load_weights(model, Path(args.finetune), device, allow_missing_prefixes=allow)
         print(f"Fine-tuning from: {args.finetune}")
     elif args.resume:
         start_epoch, best_val_loss = resume_training(

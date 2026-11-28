@@ -33,6 +33,28 @@ class BCEDiceLoss(nn.Module):
         return self.w_bce * self.bce(logits, targets) + self.w_dice * self.dice(logits, targets)
 
 
+class DeepSupervisionLoss(nn.Module):
+    """L = L(main) + aux_weight * Σ L(aux_i)  (DAS-Net 식, 보조 손실은 평균이 아닌 합).
+
+    모델이 (main, [aux...]) 튜플을 주면(학습 모드) 보조 손실을 더하고,
+    텐서 하나를 주면(eval 모드) base 손실만 계산한다 → val loss 정의는 기존과 동일.
+    """
+
+    def __init__(self, base: nn.Module, aux_weight: float = 0.4):
+        super().__init__()
+        self.base = base
+        self.aux_weight = aux_weight
+
+    def forward(self, outputs, targets: torch.Tensor) -> torch.Tensor:
+        if isinstance(outputs, (tuple, list)):
+            main, aux = outputs
+            loss = self.base(main, targets)
+            for a in aux:
+                loss = loss + self.aux_weight * self.base(a, targets)
+            return loss
+        return self.base(outputs, targets)
+
+
 def build_loss(loss_cfg: dict) -> nn.Module:
     """config의 training.loss 블록으로부터 손실 함수를 만든다."""
     name = loss_cfg.get("name", "bce_dice").lower()
