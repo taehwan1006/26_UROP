@@ -17,6 +17,12 @@ from utils.image import IMAGENET_MEAN, IMAGENET_STD
 IMG_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 
 
+def _is_image(p: Path) -> bool:
+    # 이미지와 마스크가 같은 폴더에 있는 데이터셋(Anti-UAV RGBT Masked_SAM2)에서
+    # _mask 파일이 이미지로 섞이면 stride 간격이 절반으로 틀어진다.
+    return p.is_file() and p.suffix.lower() in IMG_EXTENSIONS and not p.stem.endswith("_mask")
+
+
 def _matches_any(rel_path: str, patterns: Sequence[str]) -> bool:
     """시퀀스 상대경로가 glob 패턴 중 하나에 매칭되는지 확인.
 
@@ -79,7 +85,7 @@ class UAVSegmentationDataset(Dataset):
         # (train은 {seq}/visible, DUT는 {seq} 자체가 leaf)
         leaf_dirs = set()
         for p in self.images_dir.rglob("*"):
-            if p.is_file() and p.suffix.lower() in IMG_EXTENSIONS:
+            if _is_image(p):
                 leaf_dirs.add(p.parent)
 
         self.sequences = []
@@ -91,10 +97,7 @@ class UAVSegmentationDataset(Dataset):
             if include_sequences and not _matches_any(rel, include_sequences):
                 continue
 
-            seq_imgs = sorted(
-                p for p in leaf_dir.iterdir()
-                if p.is_file() and p.suffix.lower() in IMG_EXTENSIONS
-            )
+            seq_imgs = sorted(p for p in leaf_dir.iterdir() if _is_image(p))
             seq_imgs = seq_imgs[::self.stride]
             if seq_imgs:
                 self.sequences.append(rel)
