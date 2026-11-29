@@ -76,3 +76,6 @@ Anti_UAV_Localization/results/test_dut/
 sam2.1_hiera_large.pt
 sam2.1_hiera_l.pt
 sam2/
+
+# PC별 로컬 설정 (git 제외)
+Anti_UAV_Localization/configs/local/
